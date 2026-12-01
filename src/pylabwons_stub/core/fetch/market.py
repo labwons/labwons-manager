@@ -4,9 +4,10 @@ from pylabwons_stub.schema import market as SCHEMA
 from pylabwons import TradingDate
 from datetime import datetime
 from pandas import DataFrame, Series, MultiIndex
+from typing import Callable, Iterable, List, Optional, Tuple
 from pykrx import stock
 import pandas as pd
-import requests, io, time
+import requests, io, json, time
 
 
 class Market(DataFrameHeir):
@@ -36,7 +37,7 @@ class Market(DataFrameHeir):
         self.logger(f'| FETCH MARKET DATA ON {self.lap}')
 
         caps = self("MARKET CAP", self.fetch_market_cap, date=self.td.latest)
-        objs = [self("GENERAL INFO", self.fetch_general), caps,
+        objs = [self.fetch_general(tickers=caps.index), caps,
                 self("FOREIGN RATE", self.fetch_foreign_rate, date=self.td.latest),
                 self("MARKET TYPE", self.fetch_market_cap_type)]
 
@@ -119,15 +120,145 @@ class Market(DataFrameHeir):
         data = stock.get_exhaustion_rates_of_foreign_investment(date=date, market='ALL').astype('float64')
         return data.rename(columns=SCHEMA.FOREIGN_RATE)[SCHEMA.FOREIGN_RATE.values()]
 
+    def fetch_general(self, tickers:Optional[Iterable[str]] = None) -> DataFrame:
+        self.logger('>>> GENERAL INFO', end=' ... ')
+        try:
+            data = self._request_general()
+            self.logger('OK')
+            return data
+        except (ConnectionError, requests.exceptions.RequestException,
+                ValueError, IndexError, KeyError, ImportError, Exception) as reason:
+            self.logger(f'NG: {reason}')
+
+        # corpList 수집/파싱 실패 → GENERAL 스키마 컬럼만 기존 BASELINE 에서 가져온다.
+        # MARKET CAP, PRICES, SECTOR 등 나머지 소스는 오늘 데이터로 계속 갱신된다.
+        data, label = self._load_general_fallback(tickers=tickers)
+        tickers = list(tickers) if tickers is not None else None
+        if tickers is None:
+            self.logger(f'>>> GENERAL INFO FALLBACK TO EXISTING BASELINE [{label}] / {len(data)} TICKERS')
+            return data
+
+        self.logger(f'>>> GENERAL INFO FALLBACK TO EXISTING BASELINE [{label}] / COVERAGE {data.index.isin(tickers).sum()}/{len(tickers)} TICKERS')
+        missed = [ticker for ticker in tickers if ticker not in data.index]
+        if missed:
+            self.logger(f'>>> | NOT IN BASELINE({len(missed)}): {", ".join(missed[:20])}{" ..." if len(missed) > 20 else ""}')
+        return data[data.index.isin(tickers)]
+
     @staticmethod
-    def fetch_general() -> DataFrame:
-        resp = requests.get(SCHEMA.KRX_GENERAL).text
-        data = pd.read_html(io=io.StringIO(resp), encoding='euc-kr')[0].set_index(keys='종목코드')
+    def _request_general() -> DataFrame:
+        reason = None
+        for attempt in range(1, SCHEMA.KRX_GENERAL_RETRY + 1):
+            try:
+                resp = requests.get(SCHEMA.KRX_GENERAL, headers=SCHEMA.KRX_HEADERS,
+                                    timeout=SCHEMA.KRX_GENERAL_TIMEOUT)
+                if not resp.ok:
+                    reason = ConnectionError(f'HTTP {resp.status_code} {str(resp.reason).strip()}')
+                    if resp.status_code < 500:
+                        # 403(비정상 트래픽 차단)은 재시도해도 같은 응답을 받는다.
+                        break
+                    raise reason
+                return Market._parse_general(resp.text)
+            except (ConnectionError, requests.exceptions.RequestException,
+                    ValueError, IndexError, KeyError, ImportError, Exception) as _e:
+                reason = _e
+
+            if attempt < SCHEMA.KRX_GENERAL_RETRY:
+                time.sleep(SCHEMA.KRX_GENERAL_DELAY)
+        raise ConnectionError(reason)
+
+    @staticmethod
+    def _parse_general(html: str) -> DataFrame:
+        data = pd.read_html(io=io.StringIO(html), encoding='euc-kr')[0].set_index(keys='종목코드')
         data.index = data.index.astype(str).str.zfill(6)
         data.index.name = 'ticker'
         data.rename(columns=SCHEMA.GENERAL, inplace=True)
         data['market'] = data['market'].replace('코스닥', 'kosdaq').replace('유가', 'kospi')
-        return data[SCHEMA.GENERAL.values()]
+        data = data[SCHEMA.GENERAL.values()]
+        if data.empty:
+            raise ValueError('EMPTY GENERAL INFO')
+        return data
+
+    @staticmethod
+    def _general_fallback_sources() -> List[Tuple[str, Callable[[], DataFrame]]]:
+        # 우선 순위대로 나열한다. 값이 있는 행이 먼저 채택되고, 비어 있는 종목/셀은 뒤 소스에서 보충된다.
+        sources: List[Tuple[str, Callable[[], DataFrame]]] = [
+            (f'baseline.parquet @ {Market._general_fallback_date()}',
+             lambda: pd.read_parquet(PATH.PARQUET.BASELINE, engine='pyarrow')),
+            ('market.parquet',
+             lambda: pd.read_parquet(PATH.PARQUET.MARKET, engine='pyarrow')),
+        ]
+
+        if PATH.LOG.exists():
+            logs = sorted(PATH.LOG.glob('baseline-*.parquet'))
+            if logs:
+                latest = logs[-1]
+                sources.append((f'log/{latest.stem}',
+                                lambda path=latest: pd.read_parquet(path, engine='pyarrow')))
+
+        sources.append(('baseline.csv',
+                        lambda: pd.read_csv(PATH.CSV.BASELINE, index_col=0, encoding='utf-8')))
+        return sources
+
+    @staticmethod
+    def _normalize_ipo(value) -> Optional[str]:
+        # BASELINE 은 ipo 를 19750611(Int64) 로, corpList 는 1975-06-11(문자) 로 준다.
+        # 어떤 소스에서 보충하더라도 상장일 서식이 같도록 YYYY-MM-DD 로 맞춘다.
+        try:
+            if pd.isna(value):
+                return None
+            text = str(value).split('.')[0].replace('-', '').strip()
+            if len(text) == 8 and text.isdigit():
+                return f'{text[:4]}-{text[4:6]}-{text[6:]}'
+        except (ValueError, TypeError, AttributeError, Exception):
+            pass
+        return None
+
+    @staticmethod
+    def _general_fallback_date() -> str:
+        try:
+            with open(PATH.JSON.BUILD, 'r', encoding='utf-8') as f:
+                return str(json.load(f)['baseline']['date'])
+        except (FileNotFoundError, KeyError, IndexError, ValueError, TypeError, Exception):
+            return 'UNKNOWN'
+
+    def _load_general_fallback(self, tickers:Optional[Iterable[str]] = None) -> Tuple[DataFrame, str]:
+        columns = list(SCHEMA.GENERAL.values())
+        target = set(tickers) if tickers is not None else None
+        covered, frames, labels = set(), [], []
+
+        for label, loader in self._general_fallback_sources():
+            try:
+                data = loader()
+                if data is None or data.empty:
+                    raise ValueError('EMPTY SOURCE')
+
+                data = data.reindex(columns=columns)
+                blank = data.isna().all()
+                if blank.any():
+                    raise KeyError(f'EMPTY COLUMN: {", ".join(blank[blank].index)}')
+
+                data.index = data.index.astype(str).str.zfill(6)
+                data.index.name = 'ticker'
+                data['market'] = data['market'].replace({'코스닥': 'kosdaq', '유가': 'kospi'})
+                data['ipo'] = data['ipo'].map(Market._normalize_ipo)
+                self.logger(f'>>> | LOADED {label} ({len(data)} TICKERS)')
+                frames.append(data[columns])
+                labels.append(label)
+                covered.update(data.index)
+                if target is not None and target.issubset(covered):
+                    break
+            except (ConnectionError, FileNotFoundError, ValueError, IndexError, KeyError, ImportError, Exception) as reason:
+                self.logger(f'>>> | UNABLE TO LOAD GENERAL FALLBACK [{label}]: {reason}')
+
+        if not frames:
+            raise ConnectionError('NO BASELINE AVAILABLE FOR GENERAL INFO FALLBACK')
+
+        # 앞선 소스의 값을 우선하고, 비어 있는 종목/셀만 뒤 소스로 보충한다. (BASELINE 은 WICS 섹터 유니버스만 담고 있다.)
+        data = pd.concat(frames, axis=0)
+        data = data.groupby(level=0, sort=False).first().reindex(columns=columns)
+        data = data[data.index.map(lambda x: isinstance(x, str) and len(x) == 6)]
+        data.index.name = 'ticker'
+        return data, ' + '.join(labels)
 
     @staticmethod
     def fetch_returns(close: DataFrame) -> DataFrame:
