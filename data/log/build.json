@@ -2,7 +2,6 @@
     "baseline": {
         "date": "20261130 14:24",
         "log": [
-            "baseline-20261103.parquet",
             "baseline-20261104.parquet",
             "baseline-20261105.parquet",
             "baseline-20261106.parquet",
@@ -21,7 +20,8 @@
             "baseline-20261125.parquet",
             "baseline-20261126.parquet",
             "baseline-20261127.parquet",
-            "baseline-20261130.parquet"
+            "baseline-20261130.parquet",
+            "baseline-20261201.parquet"
         ]
     },
     "market": {
