@@ -15,6 +15,18 @@ pd.set_option('display.expand_frame_repr', False)
 pd.set_option('future.no_silent_downcasting', True)
 
 
+def _as_float(value) -> float:
+    """숫자로 읽을 수 없는 값을 NaN 으로 돌려준다. (예: '흑자전환', '적자지속', 빈 문자열)
+
+    float() 가 받아들이지 못하는 값과 무한대는 비어 있는 값으로 본다.
+    """
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return np.nan
+    return number if np.isfinite(number) else np.nan
+
+
 class Baseline(DataFrameHeir):
 
     _metadata = ['logger', 'log', 'td',
@@ -89,8 +101,17 @@ class Baseline(DataFrameHeir):
                 # 두어 왔는데, 그러면 이후 나눗셈(estimatedPe/trailingPs 등)에서
                 # TypeError: unsupported operand type(s) for /: 'float' and 'str' 로 빌드가 중단된다.
                 # 숫자가 아닌 값만 NaN 으로 두고 컬럼은 숫자형으로 유지한다.
-                converted = pd.to_numeric(self[col], errors='coerce')
-                self[col] = converted.astype('Int64') if meta.data_type == int else converted
+                converted = pd.Series(
+                    [_as_float(value) for value in self[col]],
+                    index=self.index,
+                    dtype='float64',
+                )
+                if meta.data_type == int:
+                    try:
+                        converted = converted.astype('Int64')
+                    except (TypeError, ValueError, OverflowError):
+                        self.logger(f'>>> Unable to cast <{col} -> Int64>, kept as float')
+                self[col] = converted
                 self.logger(
                     f'>>> Unable to cast <{col} -> numeric>, {e} '
                     f'({int(converted.isna().sum())} values kept empty)'
