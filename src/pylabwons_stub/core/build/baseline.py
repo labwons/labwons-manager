@@ -67,7 +67,11 @@ class Baseline(DataFrameHeir):
         self['forwardPe'] = round(numbers('close') / numbers('forwardEps'), 2)
         self['trailingPe'] = round(numbers('close') / numbers('trailingEps'), 2)
         self['trailingPs'] = round((numbers('marketCap') / 1e+8) / numbers('trailingRevenue'), 2)
-        self['yoyRevenue'] = self['yoyRevenue'].fillna('미제공')
+        # yoyRevenue 는 화면에 그대로 나가는 텍스트 컬럼이다. 숫자형으로 들어온 값에
+        # '미제공' 을 채우면 숫자·문자열이 섞여 parquet 저장이 실패하므로 문자열로 통일한다.
+        self['yoyRevenue'] = (
+            self['yoyRevenue'].where(self['yoyRevenue'].notna(), '미제공').astype(str)
+        )
 
         trailingPe = pd.to_numeric(self.trailingPe, errors='coerce')
         trailingEps = pd.to_numeric(self.trailingEps, errors='coerce')
