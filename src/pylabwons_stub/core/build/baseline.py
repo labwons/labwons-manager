@@ -85,8 +85,16 @@ class Baseline(DataFrameHeir):
                 else:
                     self[col] = pd.to_numeric(self[col])
             except (ValueError, TypeError, Exception) as e:
-                self[col] = self[col].astype(str)
-                self.logger(f'>>> Unable to cast <{col}: {self[col].dtype} -> numeric>, {e}')
+                # 숫자로 바꿀 수 없는 값(예: '흑자전환', '적자지속')이 섞이면 컬럼 전체를 문자열로
+                # 두어 왔는데, 그러면 이후 나눗셈(estimatedPe/trailingPs 등)에서
+                # TypeError: unsupported operand type(s) for /: 'float' and 'str' 로 빌드가 중단된다.
+                # 숫자가 아닌 값만 NaN 으로 두고 컬럼은 숫자형으로 유지한다.
+                converted = pd.to_numeric(self[col], errors='coerce')
+                self[col] = converted.astype('Int64') if meta.data_type == int else converted
+                self.logger(
+                    f'>>> Unable to cast <{col} -> numeric>, {e} '
+                    f'({int(converted.isna().sum())} values kept empty)'
+                )
 
             if meta.data_type == self[col].dtype == float:
                 self[col] = round(self[col], BASELINE[col].round)
