@@ -38,6 +38,20 @@ FOREIGN_RATE = dict(
 
 KRX_GENERAL = 'http://kind.krx.co.kr/corpgeneral/corpList.do?method=download'
 
+# kind.krx.co.kr 는 비정상 트래픽(봇, 데이터센터 IP)을 403 으로 차단한다.
+# 브라우저와 동일한 헤더로 요청하고, 실패하면 기존 BASELINE 으로 대체한다.
+KRX_HEADERS: Dict[str, str] = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+                  '(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+    'Referer': 'http://kind.krx.co.kr/corpgeneral/corpList.do?method=searchMain',
+    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    'Accept-Language': 'ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7',
+}
+
+KRX_GENERAL_RETRY = 2
+KRX_GENERAL_DELAY = 3
+KRX_GENERAL_TIMEOUT = 30
+
 YIELD_DAYS = dict(
     returnOn1Day=1,
     returnOn1Week=7,
