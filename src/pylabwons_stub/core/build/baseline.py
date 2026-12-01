@@ -15,18 +15,6 @@ pd.set_option('display.expand_frame_repr', False)
 pd.set_option('future.no_silent_downcasting', True)
 
 
-def _as_float(value) -> float:
-    """숫자로 읽을 수 없는 값을 NaN 으로 돌려준다. (예: '흑자전환', '적자지속', 빈 문자열)
-
-    float() 가 받아들이지 못하는 값과 무한대는 비어 있는 값으로 본다.
-    """
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return np.nan
-    return number if np.isfinite(number) else np.nan
-
-
 class Baseline(DataFrameHeir):
 
     _metadata = ['logger', 'log', 'td',
@@ -58,15 +46,27 @@ class Baseline(DataFrameHeir):
         super().__init__(*args, method='join')
 
         self._typecast()
-        self['fiftyTwoWeekHigh'] = np.fmax(self['close'], self['fiftyTwoWeekHigh'].fillna(self['close']))
-        self['fiftyTwoWeekLow'] = np.fmin(self['close'], self['fiftyTwoWeekLow'].fillna(self['close']))
-        self['fiftyTwoWeekHighPct'] = round(100 * (self['close'] / self['fiftyTwoWeekHigh'] - 1), 2)
-        self['fiftyTwoWeekLowPct'] = round(100 * (self['close'] / self['fiftyTwoWeekLow'] - 1), 2)
-        self['targetPricePct'] = round(100 * (self['close'] / self['targetPrice'] - 1), 2)
-        self['estimatedPe'] = round(self['close'] / self['estimatedEps'], 2)
-        self['forwardPe'] = round(self['close'] / self['forwardEps'], 2)
-        self['trailingPe'] = round(self['close'] / self['trailingEps'], 2)
-        self['trailingPs'] = round((self['marketCap'] / 1e+8) / self['trailingRevenue'], 2)
+
+        def numbers(col: str) -> pd.Series:
+            """비율 계산용 숫자 시리즈.
+
+            FnGuide 재무 값에는 '흑자전환'·'적자지속' 같은 문자열이 섞일 수 있고, 그러면
+            컬럼 dtype 이 object 가 되어 나눗셈이
+            `TypeError: unsupported operand type(s) for /: 'float' and 'str'` 로 빌드를
+            중단시킨다(장 마감 후 number 를 새로 받는 실행에서 발생).
+            계산에 쓰는 순간에만 숫자로 맞추고, 표에 그대로 나가는 컬럼 타입은 건드리지 않는다.
+            """
+            return pd.to_numeric(self[col], errors='coerce')
+
+        self['fiftyTwoWeekHigh'] = np.fmax(numbers('close'), numbers('fiftyTwoWeekHigh').fillna(numbers('close')))
+        self['fiftyTwoWeekLow'] = np.fmin(numbers('close'), numbers('fiftyTwoWeekLow').fillna(numbers('close')))
+        self['fiftyTwoWeekHighPct'] = round(100 * (numbers('close') / numbers('fiftyTwoWeekHigh') - 1), 2)
+        self['fiftyTwoWeekLowPct'] = round(100 * (numbers('close') / numbers('fiftyTwoWeekLow') - 1), 2)
+        self['targetPricePct'] = round(100 * (numbers('close') / numbers('targetPrice') - 1), 2)
+        self['estimatedPe'] = round(numbers('close') / numbers('estimatedEps'), 2)
+        self['forwardPe'] = round(numbers('close') / numbers('forwardEps'), 2)
+        self['trailingPe'] = round(numbers('close') / numbers('trailingEps'), 2)
+        self['trailingPs'] = round((numbers('marketCap') / 1e+8) / numbers('trailingRevenue'), 2)
         self['yoyRevenue'] = self['yoyRevenue'].fillna('미제공')
 
         trailingPe = pd.to_numeric(self.trailingPe, errors='coerce')
@@ -97,25 +97,8 @@ class Baseline(DataFrameHeir):
                 else:
                     self[col] = pd.to_numeric(self[col])
             except (ValueError, TypeError, Exception) as e:
-                # 숫자로 바꿀 수 없는 값(예: '흑자전환', '적자지속')이 섞이면 컬럼 전체를 문자열로
-                # 두어 왔는데, 그러면 이후 나눗셈(estimatedPe/trailingPs 등)에서
-                # TypeError: unsupported operand type(s) for /: 'float' and 'str' 로 빌드가 중단된다.
-                # 숫자가 아닌 값만 NaN 으로 두고 컬럼은 숫자형으로 유지한다.
-                converted = pd.Series(
-                    [_as_float(value) for value in self[col]],
-                    index=self.index,
-                    dtype='float64',
-                )
-                if meta.data_type == int:
-                    try:
-                        converted = converted.astype('Int64')
-                    except (TypeError, ValueError, OverflowError):
-                        self.logger(f'>>> Unable to cast <{col} -> Int64>, kept as float')
-                self[col] = converted
-                self.logger(
-                    f'>>> Unable to cast <{col} -> numeric>, {e} '
-                    f'({int(converted.isna().sum())} values kept empty)'
-                )
+                self[col] = self[col].astype(str)
+                self.logger(f'>>> Unable to cast <{col}: {self[col].dtype} -> numeric>, {e}')
 
             if meta.data_type == self[col].dtype == float:
                 self[col] = round(self[col], BASELINE[col].round)
