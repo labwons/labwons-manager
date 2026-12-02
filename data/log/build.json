@@ -1,8 +1,7 @@
 {
     "baseline": {
-        "date": "20261201 15:30",
+        "date": "20261202 15:30",
         "log": [
-            "baseline-20261104.parquet",
             "baseline-20261105.parquet",
             "baseline-20261106.parquet",
             "baseline-20261109.parquet",
@@ -21,17 +20,18 @@
             "baseline-20261126.parquet",
             "baseline-20261127.parquet",
             "baseline-20261130.parquet",
-            "baseline-20261201.parquet"
+            "baseline-20261201.parquet",
+            "baseline-20261202.parquet"
         ]
     },
     "market": {
-        "date": "20261201 15:30"
+        "date": "20261202 15:30"
     },
     "number": {
-        "date": "20261130"
+        "date": "20261201"
     },
     "prices": {
-        "time": "20261201 15:30"
+        "time": "20261202 15:30"
     },
     "sector": {
         "date": "20261008"
