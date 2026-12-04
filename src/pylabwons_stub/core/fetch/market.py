@@ -107,11 +107,39 @@ class Market(DataFrameHeir):
         data = stock.get_market_cap_by_ticker(date=date, market='ALL').astype('Int64')
         return data.rename(columns=SCHEMA.MARKET_CAP)[SCHEMA.MARKET_CAP.values()]
 
+    # KRX 지수 코드: 코스피200 = 1028, 코스닥150 = 2203
+    INDEX_MARKET_CAP_TYPE = {'1028': 'kospi200', '2203': 'kosdaq150'}
+
     @staticmethod
-    def fetch_market_cap_type() -> Series:
+    def fetch_market_cap_type_deprecated() -> Series:
+        """기존 구현 (보존용).
+
+        지수 코드가 뒤바뀌어 있어 코스피 201종목에 'kosdaq150', 코스닥 150종목에
+        'kospi200' 라벨이 들어갔다. 호출하지 않는다.
+        """
         ks200 = Series(index=stock.get_index_portfolio_deposit_file('2203')).fillna('kospi200')
         kq150 = Series(index=stock.get_index_portfolio_deposit_file('1028')).fillna('kosdaq150')
         data = pd.concat([ks200, kq150], axis=0)
+        data.name = 'groupByMarketCap'
+        return data
+
+    @staticmethod
+    def fetch_market_cap_type() -> Series:
+        """추종지수 라벨(groupByMarketCap)을 지수 코드에 맞게 부여한다.
+
+        코스피200(1028) 구성종목에는 'kospi200', 코스닥150(2203) 구성종목에는
+        'kosdaq150' 이 들어간다. 지수 코드와 라벨을 한 쌍으로 관리해 코드가
+        다시 뒤바뀌지 않게 한다.
+        """
+        objs = []
+        for code, label in Market.INDEX_MARKET_CAP_TYPE.items():
+            tickers = stock.get_index_portfolio_deposit_file(code)
+            if tickers is None or len(tickers) == 0:
+                raise ConnectionError(f'EMPTY INDEX PORTFOLIO: {code}({label})')
+            objs.append(Series(data=label, index=list(tickers), dtype=object))
+
+        data = pd.concat(objs, axis=0)
+        data = data[~data.index.duplicated(keep='first')]
         data.name = 'groupByMarketCap'
         return data
 
