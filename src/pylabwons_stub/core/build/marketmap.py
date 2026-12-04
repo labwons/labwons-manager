@@ -16,6 +16,9 @@ import pylabwons as lw
 
 class MarketMap(Baseline):
 
+    # PER 지표와 그 값이 비는 이유(적자 여부)를 판단하는 EPS 컬럼
+    PE_EPS = {'trailingPe': 'trailingEps', 'forwardPe': 'forwardEps'}
+
     def __init__(self, logger:Callable=print):
         super().__init__(logger)
         self.logger(f'| DEPLOY MARKET MAP ON {self.log.baseline.date}')
@@ -26,11 +29,36 @@ class MarketMap(Baseline):
         self._stack(by='sectorName')
         self._stack(by='sectorName', exclude_ticker=['005930'])
         self._paint()
+        self._paint_pe_missing()
         return
 
     def _extract(self):
+        status = self._pe_status()          # 컬럼이 지워지기 전에 계산해 둔다
         self._extract_deprecated()
         self._clean_missing()
+        self._attach_pe_status(status)
+        return
+
+    def _pe_status(self) -> DataFrame:
+        """PER 이 비어 있는 이유를 '적자' 와 '미제공' 으로 구분한 상태 프레임.
+
+        `_extract_deprecated` 가 적자 종목의 PER(음수)을 NaN 으로 바꾸기 때문에
+        화면에 나가는 JSON 만으로는 적자(EPS < 0)와 미제공(재무·컨센서스 없음)이
+        모두 `null` 로 보인다. 두 경우를 구분할 수 있도록 `${key}Status` 컬럼에
+        '적자' / '미제공' 을 남긴다(값이 정상인 종목은 null).
+        """
+        status = {}
+        for pe, eps in self.PE_EPS.items():
+            if not eps in self.columns:
+                continue
+            value = pd.to_numeric(self[eps], errors='coerce')
+            label = pd.Series(np.where(value < 0, '적자', None), index=self.index, dtype=object)
+            status[f'{pe}Status'] = label.where(value.notna(), '미제공')
+        return DataFrame(status, index=self.index)
+
+    def _attach_pe_status(self, status: DataFrame):
+        for col in status.columns:
+            self[col] = status[col].reindex(self.index)
         return
 
     def _clean_missing(self):
@@ -120,6 +148,17 @@ class MarketMap(Baseline):
         super(Baseline, self).__init__(pd.concat([self, colors], axis=1))
         return
 
+    def _paint_pe_missing(self):
+        """PER 미제공(데이터 없음) 종목은 적자와 같은 붉은색으로 칠하지 않는다."""
+        neutral = '#414554'                 # GREEN2RED 스케일의 중간(중립) 색
+        for pe in self.PE_EPS:
+            col = f'{pe}_c'
+            if not col in self.columns or not f'{pe}Status' in self.columns:
+                continue
+            missing = (self.get(f'{pe}Status') == '미제공') & ~self.index.str.match(r'^[WN]')
+            self.loc[missing, col] = neutral
+        return
+
     def _stack(self, by:str, exclude_ticker:List=None):
 
         def __repr(_name:Hashable, df:DataFrame) -> lw.DataDict:
@@ -151,6 +190,22 @@ class MarketMap(Baseline):
 
                 except (ValueError, TypeError) as e:
                     self.logger(f'Error calculating arithmetic: {col}({df[col].dtype})@{name} / {e}')
+
+            # 그룹(업종·섹터) 행의 PER 이 비어 있으면 구성 종목 상태로 이유를 정한다.
+            for key in MARKETMAP:
+                status_col = f'{key}Status'
+                if not status_col in df.columns:
+                    continue
+                if pd.notna(obj.get(key)):
+                    obj[status_col] = np.nan
+                    continue
+                labels = set(df[status_col].dropna().tolist())
+                if labels == {'적자'}:
+                    obj[status_col] = '적자'
+                elif labels:
+                    obj[status_col] = '미제공'
+                else:
+                    obj[status_col] = np.nan
 
             return obj
 
