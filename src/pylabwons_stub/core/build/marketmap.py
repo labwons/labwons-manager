@@ -29,6 +29,35 @@ class MarketMap(Baseline):
         return
 
     def _extract(self):
+        self._extract_deprecated()
+        self._clean_missing()
+        return
+
+    def _clean_missing(self):
+        """결측이 문자열 'nan' 으로 남아 JSON 에 그대로 직렬화되는 것을 막는다.
+
+        BASELINE 의 성장률 컬럼(yoyProfit·yoyEps·estimatedProfitGrowth·
+        estimatedEpsGrowth 등)은 '흑자전환'·'적자지속' 같은 표시용 문자열과 숫자가
+        섞여 object dtype 이 되고, 숫자 캐스팅이 실패한 컬럼은 `astype(str)` 을 거치며
+        np.nan 이 'nan' 문자열로 바뀐다. 이 상태로 `to_json` 하면 화면에 값 대신
+        "nan" 이 찍힌다. 의도된 문자열(흑자전환·적자전환·적자지속·미제공)은 그대로 두고,
+        결측 문자열만 np.nan 으로 되돌려 JSON 에서 null 로 나가게 한다.
+        """
+        missing = {'nan', 'none', 'null', 'inf', '-inf', ''}
+
+        def __clean(value):
+            if isinstance(value, str) and value.strip().lower() in missing:
+                return np.nan
+            return value
+
+        for col in self.columns:
+            if not col in MARKETMAP:
+                continue
+            self[col] = self[col].apply(__clean)
+        return
+
+    def _extract_deprecated(self):
+        """기존 구현 (보존용)."""
         # SELECT ONLY KOSPI200 AND KOSDAQ150, TOTAL 350 TICKERS
         self.drop(inplace=True, index=self[self['groupByMarketCap'].isna()].index)
 
